@@ -1,0 +1,41 @@
+# --- secrets / local config -------------------------------------------------
+# The Anthropic API key used by bridge/app.py. Keep keys in the environment or
+# a .env file, never in tracked source.
+.env
+.env.*
+*.key
+secrets.json
+
+# --- ETABS model + analysis artifacts ---------------------------------------
+# Model files and the analysis output ETABS writes next to them are large,
+# binary and machine-specific.
+*.EDB
+*.edb
+*.$et
+*.LOG
+*.log
+*.OUT
+*.Y*
+*_analysis/
+
+# --- generated output -------------------------------------------------------
+latex/
+*.tex.bak
+*.pdf
+*.aux
+*.out
+*.toc
+E030_SPECTRUM.txt
+
+# --- python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+mcp_etabs/
+
+# --- editors / OS -----------------------------------------------------------
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ETABS Copilot</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #4f8ef7;
+    --ok: #3fb68b; --err: #e5636c; --tool: #c9a227;
+  }
+  * { box-sizing: border-box; }
+  /* The panes below set `display` on ID selectors, which outranks the UA rule
+     for [hidden] - without this, hiding an overlay by setting .hidden silently
+     does nothing and it keeps covering the pane underneath. */
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  /* chat on the left, report on the right */
+  #split { flex: 1; display: flex; min-height: 0; }
+  #left-col {
+    flex: 1 1 50%; display: flex; flex-direction: column;
+    min-width: 0; min-height: 0; border-right: 1px solid var(--border);
+  }
+  #chat-pane {
+    flex: 1 1 auto; display: flex; flex-direction: column;
+    min-width: 0; min-height: 0;
+  }
+  /* ETABS mirror under the chat */
+  #etabs-pane {
+    flex: 0 0 38%; display: flex; flex-direction: column;
+    min-height: 0; border-top: 1px solid var(--border); background: var(--panel);
+  }
+  #etabs-pane.collapsed { flex-basis: auto; }
+  #etabs-pane.collapsed #etabs-body { display: none; }
+  #etabs-bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 14px; border-bottom: 1px solid var(--border);
+  }
+  #etabs-bar h2 { font-size: 13px; margin: 0; font-weight: 600; }
+  #etabs-bar .spacer { flex: 1; }
+  #etabs-bar button { padding: 4px 9px; font-size: 12px; }
+  #etabs-bar select { padding: 4px 8px; font-size: 12px; max-width: 210px; }
+  #etabs-state { font-size: 12px; color: var(--muted); }
+  #etabs-body {
+    flex: 1; min-height: 0; display: flex; align-items: center;
+    justify-content: center; overflow: hidden; background: #0b0d12;
+  }
+  #etabs-shot { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  #etabs-msg { color: var(--muted); font-size: 13px; padding: 20px; text-align: center; }
+  #report-pane {
+    flex: 1 1 50%; display: flex; flex-direction: column;
+    min-width: 0; min-height: 0; background: var(--panel);
+  }
+  #report-bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 14px; border-bottom: 1px solid var(--border);
+  }
+  #report-bar h2 { font-size: 13px; margin: 0; font-weight: 600; letter-spacing: .02em; }
+  #report-bar .spacer { flex: 1; }
+  #report-bar button { padding: 5px 10px; font-size: 13px; }
+  #report-state { font-size: 12px; color: var(--muted); }
+  #report-body { flex: 1; min-height: 0; position: relative; background: #fff; }
+  #report-frame { width: 100%; height: 100%; border: 0; display: block; }
+  #report-empty {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px; padding: 28px;
+    text-align: center; color: var(--muted); background: var(--panel);
+  }
+  #report-empty strong { color: var(--text); font-size: 15px; }
+  #report-empty code {
+    background: #20242e; border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 6px; font-size: 12px; color: var(--text);
+  }
+  @media (max-width: 900px) {
+    #split { flex-direction: column; }
+    #chat-pane { border-right: 0; border-bottom: 1px solid var(--border); }
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; }
+  select, button {
+    background: #20242e; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; font-size: 14px;
+  }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  #status { font-size: 13px; color: var(--muted); flex: 1; min-width: 200px; }
+  #status.ok { color: var(--ok); }
+  #status.err { color: var(--err); }
+  #log { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 860px; padding: 10px 14px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+  .user { background: #223050; align-self: flex-end; }
+  .assistant { background: var(--panel); border: 1px solid var(--border); }
+  .tool-call { background: transparent; border: 1px dashed var(--tool); color: var(--tool); font-family: Consolas, monospace; font-size: 13px; }
+  .tool-result { background: #14181f; border: 1px solid var(--border); color: var(--muted); font-family: Consolas, monospace; font-size: 13px; max-height: 240px; overflow-y: auto; }
+  .error { background: transparent; border: 1px solid var(--err); color: var(--err); }
+  form { display: flex; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--border); background: var(--panel); }
+  #prompt {
+    flex: 1; background: #20242e; color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 14px; font-size: 15px;
+  }
+  #prompt:focus { outline: none; border-color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏗️ ETABS Copilot</h1>
+  <select id="provider">
+    <option value="qwen" selected>Local Qwen (free, in-browser)</option>
+    <option value="claude">Claude API (Anthropic)</option>
+  </select>
+  <input id="apikey" type="password" placeholder="Anthropic API key (sk-ant-…)"
+         style="display:none; width:250px; background:#20242e; color:var(--text);
+                border:1px solid var(--border); border-radius:8px; padding:7px 12px; font-size:14px;">
+  <select id="model">
+    <option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen2.5 0.5B (fastest)</option>
+    <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC" selected>Qwen2.5 1.5B (balanced)</option>
+    <option value="Qwen2.5-3B-Instruct-q4f16_1-MLC">Qwen2.5 3B (smarter)</option>
+    <option value="Qwen2.5-7B-Instruct-q4f16_1-MLC">Qwen2.5 7B (needs big GPU)</option>
+  </select>
+  <button id="load">Load model</button>
+  <span id="status">Model not loaded. Bridge tools: checking…</span>
+</header>
+
+<div id="split">
+  <div id="left-col">
+    <section id="chat-pane">
+      <div id="log"></div>
+      <form id="form">
+        <input id="prompt" placeholder='Try: "run the E.030 check"  (or debug: /call check_etabs_connection)' autocomplete="off" disabled>
+        <button id="send" disabled>Send</button>
+      </form>
+    </section>
+
+    <section id="etabs-pane">
+      <div id="etabs-bar">
+        <h2>🏢 ETABS</h2>
+        <span id="etabs-state">looking…</span>
+        <span class="spacer"></span>
+        <select id="etabs-pick" title="Which window to mirror"></select>
+        <button id="etabs-toggle" title="Start/stop mirroring">Pause</button>
+        <button id="etabs-collapse" title="Hide the view">Hide</button>
+      </div>
+      <div id="etabs-body">
+        <img id="etabs-shot" alt="ETABS window" hidden>
+        <div id="etabs-msg">Connecting to the ETABS window…</div>
+      </div>
+    </section>
+  </div>
+
+  <section id="report-pane">
+    <div id="report-bar">
+      <h2>📄 Reporte E.030</h2>
+      <span id="report-state">checking…</span>
+      <span class="spacer"></span>
+      <button id="report-refresh" title="Reload the report">Refresh</button>
+      <button id="report-open" title="Open in a new tab">Open</button>
+    </div>
+    <div id="report-body">
+      <iframe id="report-frame" title="Reporte E.030" hidden></iframe>
+      <div id="report-empty">
+        <strong>No report yet</strong>
+        <div>Ask for the E.030 verification, then compile the report to PDF.</div>
+        <div><code>/call run_e030_verification {"Z":0.45,"U":1.0,"S":1.0,"R0":7,"Ia":1,"Ip":1,"Tp":0.4,"TL":2.5}</code></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module">
+import * as webllm from "https://esm.run/@mlc-ai/web-llm";
+
+const $ = id => document.getElementById(id);
+const logEl = $("log"), statusEl = $("status"), promptEl = $("prompt");
+const providerEl = $("provider"), apikeyEl = $("apikey");
+let engine = null, tools = [], busy = false;
+
+/* ---------- provider switch ---------- */
+
+try { apikeyEl.value = localStorage.getItem("anthropic_api_key") || ""; } catch {}
+apikeyEl.addEventListener("change", () => {
+  try { localStorage.setItem("anthropic_api_key", apikeyEl.value.trim()); } catch {}
+});
+
+function applyProvider() {
+  const claude = providerEl.value === "claude";
+  apikeyEl.style.display = claude ? "" : "none";
+  $("model").style.display = claude ? "none" : "";
+  $("load").style.display = claude ? "none" : "";
+  if (claude) {
+    promptEl.disabled = false; $("send").disabled = false;
+    setStatus("Claude API mode — the bridge runs the agent loop server-side. Ready.", "ok");
+    promptEl.focus();
+  } else {
+    const loaded = engine !== null;
+    promptEl.disabled = !loaded; $("send").disabled = !loaded;
+    setStatus(loaded ? "Ready." : `Bridge OK — ${tools.length} ETABS tools. Load a model to start.`, loaded ? "ok" : "");
+  }
+}
+providerEl.onchange = applyProvider;
+
+function setStatus(text, cls = "") { statusEl.textContent = text; statusEl.className = cls; }
+
+function addMsg(cls, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text;
+  logEl.appendChild(div);
+  logEl.scrollTop = logEl.scrollHeight;
+  return div;
+}
+
+/* ---------- report pane ---------- */
+
+const reportFrame = $("report-frame"), reportEmpty = $("report-empty"),
+      reportState = $("report-state");
+let reportStamp = null;   // mtime of what the pane is currently showing
+
+// Prefer the compiled PDF; fall back to the spectrum plot so a run that has
+// not been through pdflatex yet still shows something meaningful.
+async function refreshReport(force = false) {
+  let status;
+  try {
+    status = await (await fetch("/report/status", { cache: "no-store" })).json();
+  } catch {
+    reportState.textContent = "bridge unreachable";
+    return;
+  }
+
+  const pick = status.pdf?.available ? "pdf"
+             : status.spectrum?.available ? "spectrum" : null;
+  if (!pick) {
+    reportFrame.hidden = true; reportEmpty.hidden = false;
+    reportState.textContent = "not generated";
+    reportStamp = null;
+    return;
+  }
+
+  const stamp = status[pick].modified;
+  if (!force && stamp === reportStamp) return;   // unchanged, avoid reload flicker
+  reportStamp = stamp;
+
+  reportFrame.src = `/report/${pick}?t=${Math.round(stamp * 1000)}`;
+  reportFrame.hidden = false; reportEmpty.hidden = true;
+  const when = new Date(stamp * 1000).toLocaleTimeString();
+  reportState.textContent = pick === "pdf" ? `PDF · ${when}` : `spectrum only · ${when}`;
+}
+
+$("report-refresh").onclick = () => refreshReport(true);
+$("report-open").onclick = async () => {
+  const status = await (await fetch("/report/status", { cache: "no-store" })).json();
+  const pick = status.pdf?.available ? "pdf" : status.spectrum?.available ? "spectrum" : null;
+  if (pick) window.open(`/report/${pick}`, "_blank");
+};
+
+/* ---------- ETABS window mirror ---------- */
+
+const shotEl = $("etabs-shot"), etabsMsg = $("etabs-msg"),
+      etabsState = $("etabs-state"), etabsPick = $("etabs-pick");
+let mirrorOn = true, mirrorBusy = false, mirrorHwnd = "";
+
+function etabsProblem(text) {
+  shotEl.hidden = true; etabsMsg.hidden = false; etabsMsg.textContent = text;
+}
+
+// Each frame is fetched as a blob rather than pointed at with a cache-busted
+// src, so a failed grab keeps the previous frame on screen instead of
+// flashing a broken image, and the old object URL can be revoked.
+async function grabFrame() {
+  if (!mirrorOn || mirrorBusy || document.hidden) return;
+  mirrorBusy = true;
+  try {
+    const url = "/window/shot" + (mirrorHwnd ? `?hwnd=${mirrorHwnd}` : "");
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) { etabsProblem(await res.text()); etabsState.textContent = "unavailable"; return; }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const previous = shotEl.dataset.url;
+    shotEl.src = objectUrl;
+    shotEl.dataset.url = objectUrl;
+    shotEl.hidden = false; etabsMsg.hidden = true;
+    if (previous) URL.revokeObjectURL(previous);
+    etabsState.textContent = `live · ${new Date().toLocaleTimeString()}`;
+  } catch {
+    etabsState.textContent = "bridge unreachable";
+  } finally {
+    mirrorBusy = false;
+  }
+}
+
+async function loadWindowList() {
+  try {
+    const data = await (await fetch("/window/list", { cache: "no-store" })).json();
+    const wins = data.windows || [];
+    etabsPick.innerHTML = '<option value="">ETABS (auto)</option>' +
+      wins.map(w => `<option value="${w.hwnd}">${w.process} — ${w.title.slice(0, 40)}</option>`).join("");
+    etabsPick.value = mirrorHwnd;
+  } catch { /* the picker is optional; auto-detect still works */ }
+}
+
+etabsPick.onchange = () => { mirrorHwnd = etabsPick.value; grabFrame(); };
+$("etabs-toggle").onclick = (e) => {
+  mirrorOn = !mirrorOn;
+  e.target.textContent = mirrorOn ? "Pause" : "Resume";
+  etabsState.textContent = mirrorOn ? "resuming…" : "paused";
+  if (mirrorOn) grabFrame();
+};
+$("etabs-collapse").onclick = (e) => {
+  const pane = $("etabs-pane");
+  pane.classList.toggle("collapsed");
+  e.target.textContent = pane.classList.contains("collapsed") ? "Show" : "Hide";
+};
+
+/* ---------- bridge ---------- */
+
+async function loadTools() {
+  const res = await fetch("/tools");
+  tools = await res.json();
+}
+
+async function callTool(name, args) {
+  const res = await fetch("/call", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, arguments: args }),
+  });
+  const data = await res.json();
+  // Any tool that writes the report or the spectrum should show up in the
+  // pane without the user having to hit Refresh.
+  if (/report|spectrum|verification/i.test(name)) refreshReport();
+  return (data.ok ? "" : "[ERROR] ") + data.result;
+}
+
+/* ---------- prompt construction ---------- */
+
+function toolCatalog() {
+  return tools.map(t => {
+    const props = t.input_schema?.properties || {};
+    const req = t.input_schema?.required || [];
+    const args = Object.entries(props)
+      .map(([k, v]) => `${k}:${v.type || "any"}${req.includes(k) ? "" : "?"}`)
+      .join(", ");
+    const desc = (t.description || "").split("\n")[0].slice(0, 70);
+    return `- ${t.name}(${args}) — ${desc}`;
+  }).join("\n");
+}
+
+function systemPrompt() {
+  return `You are an assistant that controls CSI ETABS structural software through tools.
+
+AVAILABLE TOOLS (name(args) — description; args ending in ? are optional):
+${toolCatalog()}
+
+PREFERRED TOOL: for anything about checking, verifying, drifts, irregularities
+or the report, call run_e030_verification ONCE - it does the whole E.030 study
+and writes the report by itself. Do not chain the smaller tools yourself.
+It needs Z, U, S, R0, Ia, Ip, Tp, TL from the user; if any is missing, reply
+with {"answer": "..."} asking for them instead of guessing.
+
+RULES — follow exactly:
+1. Reply with ONLY one JSON object. No prose, no markdown, no code fences.
+2. To call a tool:   {"tool": "<tool name>", "arguments": {<args>}}
+3. To answer the user: {"answer": "<plain text string>"}
+4. "answer" must be a plain text string — NEVER put a tool call or an object inside "answer".
+5. Call ONE tool at a time and wait for its result before the next.
+6. Only call a tool when the user asks for something ETABS-related. For greetings
+   or chit-chat, reply directly with {"answer": ...} and NO tool call.
+7. Never call the same tool twice with the same arguments.
+8. Never invent argument values (file paths, names, numbers). If the user did not
+   give a value, omit optional arguments. One tool call is usually enough.`;
+}
+
+// fake prior turns — small models imitate real conversation turns far better
+// than rules, so this is what actually teaches the reply format
+const FEWSHOT = [
+  { role: "user", content: "hello" },
+  { role: "assistant", content: '{"answer": "Hello! I\'m your ETABS E.030 assistant. I can connect to ETABS, build the E.030 design spectrum, create the drift cases, run the analysis, and check drifts and irregularities."}' },
+  { role: "user", content: "is the server running?" },
+  { role: "assistant", content: '{"tool": "ping", "arguments": {}}' },
+  { role: "user", content: "TOOL RESULT for ping:\nETABS MCP server is running.\n\nRemember: reply with ONLY one JSON object." },
+  { role: "assistant", content: '{"answer": "Yes — the ETABS MCP server is running."}' },
+  // teach the one-call habit, and that missing parameters are asked for
+  { role: "user", content: "check the building" },
+  { role: "assistant", content: '{"answer": "I need the E.030 parameters first: Z, U, S, R0, Ia, Ip, Tp and TL. What are they?"}' },
+  { role: "user", content: "Z=0.45 U=1 S=1 R0=7 Ia=1 Ip=1 Tp=0.4 TL=2.5" },
+  { role: "assistant", content: '{"tool": "run_e030_verification", "arguments": {"Z": 0.45, "U": 1.0, "S": 1.0, "R0": 7.0, "Ia": 1.0, "Ip": 1.0, "Tp": 0.4, "TL": 2.5}}' },
+];
+
+function extractJson(text) {
+  // parse only the FIRST balanced {...} — small models sometimes emit several
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) {
+      try { return normalize(JSON.parse(text.slice(start, i + 1))); } catch { return null; }
+    }
+  }
+  return null;
+}
+
+function normalize(obj) {
+  // unwrap common small-model mistakes:
+  // {"answer": {"tool": ..., "arguments": ...}}  -> treat as the tool call
+  if (obj && typeof obj.answer === "object" && obj.answer !== null && obj.answer.tool) obj = obj.answer;
+  // {"tool": {"name": ..., "arguments": ...}}    -> flatten
+  if (obj && typeof obj.tool === "object" && obj.tool !== null && obj.tool.name) {
+    obj = { tool: obj.tool.name, arguments: obj.tool.arguments || obj.arguments || {} };
+  }
+  // {"answer": true} / {"answer": {...}}         -> make it displayable text
+  if (obj && "answer" in obj && typeof obj.answer !== "string") obj.answer = JSON.stringify(obj.answer);
+  return obj;
+}
+
+/* ---------- agent loop ---------- */
+
+async function chat(messages, label = "Qwen is thinking…") {
+  const t0 = performance.now();
+  const timer = setInterval(() => {
+    setStatus(`${label} ${Math.round((performance.now() - t0) / 1000)}s (first reply after load is slowest — GPU warm-up)`);
+  }, 1000);
+  try {
+    const reply = await engine.chat.completions.create({
+      messages, temperature: 0, max_tokens: 400,
+    });
+    return reply.choices[0].message.content || "";
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+// stage 1: tiny YES/NO classification — reliable even for small models
+async function needsTools(userText) {
+  const raw = await chat([
+    { role: "system", content: "You decide if a user message requires using CSI ETABS tools (connecting, units, seismic spectrum, load cases, running analysis, drift and irregularity checks, reports). Reply with ONLY one word: YES or NO." },
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "NO" },
+    { role: "user", content: "please connect to etabs" },
+    { role: "assistant", content: "YES" },
+    { role: "user", content: "what can you do?" },
+    { role: "assistant", content: "NO" },
+    { role: "user", content: "check the story drifts" },
+    { role: "assistant", content: "YES" },
+    { role: "user", content: userText },
+  ], "Routing…");
+  return raw.trim().toUpperCase().includes("YES");
+}
+
+// stage 2a: plain chat — the model never sees the tool catalog, so it
+// physically cannot call tools on small talk
+async function smallTalk(userText) {
+  const raw = await chat([
+    { role: "system", content: "You are a friendly assistant for verifying CSI ETABS models against the Peruvian seismic norm NTE E.030 (2026). Answer briefly in plain text (no JSON). You can offer to connect to ETABS, check the model units, build the E.030 design spectrum, create the inelastic drift cases, run the analysis, check drifts and irregularities, and write a LaTeX report. Never invent seismic parameters - ask the user for Z, U, S, R0, Ia, Ip, Tp and TL." },
+    { role: "user", content: userText },
+  ]);
+  const obj = extractJson(raw);
+  addMsg("assistant", obj?.answer ?? raw.trim());
+  setStatus("Ready.", "ok");
+}
+
+// stage 2b: full agent loop with tools
+async function runAgent(userText) {
+  if (!(await needsTools(userText))) {
+    return smallTalk(userText);
+  }
+  const messages = [
+    { role: "system", content: systemPrompt() },
+    ...FEWSHOT,
+    { role: "user", content: userText },
+  ];
+  let lastCall = null;
+  for (let step = 0; step < 6; step++) {
+    setStatus("Qwen is thinking…");
+    const raw = await chat(messages);
+    const obj = extractJson(raw);
+
+    if (obj && obj.tool) {
+      const signature = obj.tool + JSON.stringify(obj.arguments || {});
+      if (signature === lastCall) {
+        // model is looping on the same call — force it to conclude
+        messages.push({ role: "assistant", content: JSON.stringify(obj) });
+        messages.push({
+          role: "user",
+          content: `You already called ${obj.tool} and have its result above. Reply now with {"answer": "<summary for the user>"} only.`,
+        });
+        continue;
+      }
+      lastCall = signature;
+      addMsg("tool-call", `→ ${obj.tool}(${JSON.stringify(obj.arguments || {})})`);
+      setStatus(`Running tool: ${obj.tool}…`);
+      const result = await callTool(obj.tool, obj.arguments || {});
+      addMsg("tool-result", result.slice(0, 3000));
+      messages.push({ role: "assistant", content: JSON.stringify(obj) });
+      messages.push({
+        role: "user",
+        content: `TOOL RESULT for ${obj.tool}:\n${result.slice(0, 1500)}\n\nRemember: reply with ONLY one JSON object ({"tool":...} or {"answer":...}).`,
+      });
+      continue;
+    }
+
+    addMsg("assistant", obj?.answer ?? raw.trim());
+    setStatus("Ready.", "ok");
+    return;
+  }
+  // step limit hit — force one final answer instead of erroring out
+  messages.push({
+    role: "user",
+    content: 'Stop calling tools. Reply now with {"answer": "<one-sentence summary of what happened>"} only.',
+  });
+  const raw = await chat(messages, "Wrapping up…");
+  const obj = extractJson(raw);
+  addMsg("assistant", obj?.answer ?? raw.trim());
+  setStatus("Ready.", "ok");
+}
+
+/* ---------- Claude API path (loop runs in the bridge) ---------- */
+
+async function runClaude(text) {
+  setStatus("Claude is thinking…");
+  const res = await fetch("/claude", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, api_key: apikeyEl.value.trim() || null }),
+  });
+  const data = await res.json();
+  for (const ev of data.events || []) {
+    if (ev.type === "text") addMsg("assistant", ev.text);
+    else if (ev.type === "tool_call") addMsg("tool-call", `→ ${ev.name}(${JSON.stringify(ev.args || {})})`);
+    else if (ev.type === "tool_result") addMsg("tool-result", ev.text.slice(0, 3000));
+    else if (ev.type === "error") addMsg("error", ev.text);
+  }
+  if (!data.ok && data.error) addMsg("error", data.error);
+  setStatus("Ready.", "ok");
+}
+
+/* ---------- wiring ---------- */
+
+$("load").onclick = async () => {
+  if (!navigator.gpu) {
+    setStatus("WebGPU not available — use a recent Chrome or Edge.", "err");
+    return;
+  }
+  $("load").disabled = true; $("model").disabled = true;
+  try {
+    engine = await webllm.CreateMLCEngine($("model").value, {
+      initProgressCallback: r => setStatus(r.text),
+    });
+    setStatus(`Model loaded. ${tools.length} ETABS tools available. Ready.`, "ok");
+    promptEl.disabled = false; $("send").disabled = false; promptEl.focus();
+  } catch (e) {
+    setStatus("Model load failed: " + e.message, "err");
+    $("load").disabled = false; $("model").disabled = false;
+  }
+};
+
+$("form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const text = promptEl.value.trim();
+  if (!text || busy) return;
+  promptEl.value = "";
+  addMsg("user", text);
+  busy = true; $("send").disabled = true;
+
+  try {
+    if (text.startsWith("/call ")) {
+      // debug path: call the bridge directly, no model involved
+      const [, name, ...rest] = text.split(" ");
+      const args = rest.length ? JSON.parse(rest.join(" ")) : {};
+      const result = await callTool(name, args);
+      addMsg("tool-result", result);
+      setStatus("Ready.", "ok");
+    } else if (providerEl.value === "claude") {
+      await runClaude(text);
+    } else {
+      await runAgent(text);
+    }
+  } catch (e) {
+    addMsg("error", String(e));
+    setStatus("Ready.", "ok");
+  } finally {
+    busy = false; $("send").disabled = false; promptEl.focus();
+  }
+};
+
+loadTools()
+  .then(() => setStatus(`Bridge OK — ${tools.length} ETABS tools. Load a model to start.`))
+  .catch(() => setStatus("Cannot reach bridge /tools endpoint.", "err"));
+
+refreshReport(true);
+setInterval(refreshReport, 5000);   // picks up a pdflatex run started elsewhere
+
+loadWindowList();
+grabFrame();
+setInterval(grabFrame, 1200);
+setInterval(loadWindowList, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) grabFrame(); });
+</script>
+</body>
+</html>
